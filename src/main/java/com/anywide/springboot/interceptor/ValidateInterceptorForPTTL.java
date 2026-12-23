@@ -11,7 +11,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.commons.fileupload.FileItem;
@@ -26,13 +25,14 @@ import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.ModelAndView;
 
 import com.anywide.dawdler.clientplug.web.util.JsonProcessUtil;
-import com.anywide.dawdler.clientplug.web.validator.ValidateParser;
-import com.anywide.dawdler.clientplug.web.validator.entity.ControlField;
-import com.anywide.dawdler.clientplug.web.validator.entity.ControlValidator;
-import com.anywide.dawdler.clientplug.web.validator.webbind.ValidateResourceLoader;
 import com.anywide.springboot.annotation.RequestMappingAssist;
 import com.anywide.springboot.filter.ValidateFilter.BodyReaderHttpServletRequestWrapper;
 
+import club.dawdler.clientplug.web.validator.ValidateParser;
+import club.dawdler.clientplug.web.validator.entity.ControlField;
+import club.dawdler.clientplug.web.validator.entity.ControlValidator;
+import club.dawdler.clientplug.web.validator.entity.ControlValidator.MappingFieldType;
+import club.dawdler.clientplug.web.validator.webbind.ValidateResourceLoader;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 public class ValidateInterceptorForPTTL implements HandlerInterceptor {
@@ -45,8 +45,8 @@ public class ValidateInterceptorForPTTL implements HandlerInterceptor {
 	}
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object o) throws Exception {
-    	boolean dovalidate=o instanceof HandlerMethod;
-		if(dovalidate){
+    	boolean doValidate=o instanceof HandlerMethod;
+		if(doValidate){
 			String tempError = null;
 			HandlerMethod m = (HandlerMethod)o;
 			RequestMappingAssist ra = m.getMethodAnnotation(RequestMappingAssist.class);
@@ -65,39 +65,99 @@ public class ValidateInterceptorForPTTL implements HandlerInterceptor {
 			}
 			String uri = (String) request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
 			if(uri==null)return true;
-			Map<String,ControlField> rules =  cv.getParamFields(uri);
-			if(rules!=null){
-				if(ra!=null&&ra.generateValidator()&&!rules.isEmpty()){
-					StringBuffer sb = new StringBuffer("sir_validate.addRule(");
+			Map params = parserRequest(jsonBody, request);
+			if(params==null)params = new HashMap();
+			Map<String, String> pathVariables = (Map<String, String>) request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
+			Map<MappingFieldType, Map<String, ControlField>> allRules = new HashMap<>();
+			Map<String, ControlField> paramFields = cv.getParamFields(uri);
+			if(paramFields != null)
+				allRules.put(MappingFieldType.param, paramFields);
+			Map<String, ControlField> queryParamFields = cv.getQueryParamFields(uri);
+			if(queryParamFields != null)
+				allRules.put(MappingFieldType.queryParam, queryParamFields);
+			Map<String, ControlField> headerFields = cv.getHeaderFields(uri);
+			if(headerFields != null)
+				allRules.put(MappingFieldType.header, headerFields);
+			Map<String, ControlField> bodyFields = cv.getBodyFields(uri);
+			if(bodyFields != null)
+				allRules.put(MappingFieldType.body, bodyFields);
+			Map<String, ControlField> pathVariableFields = cv.getPathVariableFields(uri);
+			if(pathVariableFields != null)
+				allRules.put(MappingFieldType.path, pathVariableFields);
+			if(cv.getCookieFields(uri) != null)
+				allRules.put(MappingFieldType.cookie, cv.getCookieFields(uri));
+			boolean hasGenerate = false;
+			StringBuffer jsSb = new StringBuffer();
+			for(Entry<MappingFieldType, Map<String, ControlField>> rulesEntry : allRules.entrySet()){
+				MappingFieldType fieldType = rulesEntry.getKey();
+				Map<String, ControlField> rules = rulesEntry.getValue();
+				if(rules==null)continue;
+				for(Entry<String,ControlField> entry : rules.entrySet()){
+					String key = entry.getKey();
+					ControlField cf = entry.getValue();
+					Object value = null;
+					switch(fieldType){
+						case body:
+							value = params.get(cf.getFieldName());
+							break;
+						case param:
+							value = params.get(cf.getFieldName());
+							break;
+						case queryParam:
+							value = params.get(cf.getFieldName());
+							break;
+						case path:
+							if(pathVariables!=null){
+								value = pathVariables.get(cf.getFieldName());
+							}
+							break;
+						case header:
+							value = request.getHeader(cf.getFieldName());
+							break;
+						case cookie:
+							jakarta.servlet.http.Cookie[] cookies = request.getCookies();
+							if(cookies!=null){
+								for(jakarta.servlet.http.Cookie ck : cookies){
+									if(ck.getName().equals(cf.getFieldName())){
+										value = ck.getValue();
+										break;
+									}
+								}
+							}
+							break;
+					}
+					String error = ValidateParser.validate(cf.getFieldExplain(),value,cf.getRules());
+					if(error!=null) {
+						if(tempError==null)tempError = error;
+						errors.put(key,error);
+					}
+				}
+				if(!hasGenerate && ra!=null && ra.generateValidator() && (fieldType == MappingFieldType.param || fieldType == MappingFieldType.queryParam)){
+					hasGenerate = true;
 					Collection<ControlField> cc = rules.values();
 					List list = new ArrayList();
 					for(Iterator<ControlField> it = cc.iterator();it.hasNext();){
 						Map map = new LinkedHashMap();
 						ControlField cf = it.next();
 						map.put("id",cf.getFieldName());
-						map.put("viewname",cf.getFieldExplain());
-						map.put("validaterule",cf.getRules());
+						map.put("viewName",cf.getFieldExplain());
+						map.put("validateRule",cf.getRules());
 						list.add(map);
 					}
-					sb.append(JsonProcessUtil.beanToJson(list));
-					sb.append(");\n");
-					sb.append("sir_validate.buildFormValidate($formid);");
-					System.out.println("######################################");
-					System.out.println(sb.toString());
-					System.out.println("######################################");
-				}
-				Map params = parserRequest(jsonBody, request);
-					if(params==null)params = new HashMap();
-				Set<Entry<String,ControlField>> set = rules.entrySet();
-				for(Entry<String,ControlField> entry:set){
-					String key = entry.getKey();
-					ControlField cf = entry.getValue();
-					String error = ValidateParser.validate(cf.getFieldExplain(),params.get(cf.getFieldName()),cf.getRules());
-					if(error!=null) {
-						if(tempError==null)tempError = error;
-						errors.put(key,error);
+					if(jsSb.length()>0) {
+						jsSb.append(",");
 					}
+					jsSb.append(JsonProcessUtil.beanToJson(list).replace("[", "").replace("]", ""));
 				}
+			}
+			if(hasGenerate && jsSb.length()>0){
+				StringBuffer sb = new StringBuffer("sir_validate.addRule([");
+				sb.append(jsSb);
+				sb.append("]);\n");
+				sb.append("sir_validate.buildFormValidate($formid);");
+				System.out.println("######################################");
+				System.out.println(sb.toString());
+				System.out.println("######################################");
 			}
 			if(!errors.isEmpty()) {
 				if(ra!=null&&ra.input()!=null&&!ra.input().trim().equals("")){
@@ -108,11 +168,7 @@ public class ValidateInterceptorForPTTL implements HandlerInterceptor {
 					PrintWriter out =  response.getWriter();
 					Map map = new HashMap<>();
 					map.put(VALIDATEERROR, errors);
-					map.put("code",500);
 					map.put("message",tempError);
-					map.put("ok",false);
-					map.put("fallback",false);
-					map.put("body",null);
 					out.print(JsonProcessUtil.beanToJson(map));
 					out.flush();
 					out.close();
@@ -184,10 +240,10 @@ public class ValidateInterceptorForPTTL implements HandlerInterceptor {
 							}
 						} else {
 							String fieldName = item.getFieldName();
-							List list = (List) params.get(item.getFieldName());
+							List list = (List) params.get(fieldName);
 							if (list == null) {
 								list = new ArrayList();
-								params.put(item.getFieldName(), list);
+								params.put(fieldName, list);
 							}
 							list.add(item.getString("utf-8"));
 						}
@@ -198,7 +254,6 @@ public class ValidateInterceptorForPTTL implements HandlerInterceptor {
 			}
 		}
 		return params;
-	}
-    
+    }
 
 }

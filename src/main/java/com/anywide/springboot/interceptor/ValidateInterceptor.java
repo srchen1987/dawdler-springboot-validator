@@ -23,13 +23,14 @@ import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.ModelAndView;
 
 import com.anywide.dawdler.clientplug.web.util.JsonProcessUtil;
-import com.anywide.dawdler.clientplug.web.validator.ValidateParser;
-import com.anywide.dawdler.clientplug.web.validator.entity.ControlField;
-import com.anywide.dawdler.clientplug.web.validator.entity.ControlValidator;
-import com.anywide.dawdler.clientplug.web.validator.webbind.ValidateResourceLoader;
 import com.anywide.springboot.annotation.RequestMappingAssist;
 import com.anywide.springboot.filter.ValidateFilter.BodyReaderHttpServletRequestWrapper;
 
+import club.dawdler.clientplug.web.validator.ValidateParser;
+import club.dawdler.clientplug.web.validator.entity.ControlField;
+import club.dawdler.clientplug.web.validator.entity.ControlValidator;
+import club.dawdler.clientplug.web.validator.entity.ControlValidator.MappingFieldType;
+import club.dawdler.clientplug.web.validator.webbind.ValidateResourceLoader;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 public class ValidateInterceptor implements HandlerInterceptor {
@@ -44,6 +45,7 @@ public class ValidateInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object o) throws Exception {
     	boolean dovalidate=o instanceof HandlerMethod;
 		if(dovalidate){
+			String tempError = null;
 			HandlerMethod m = (HandlerMethod)o;
 			RequestMappingAssist ra = m.getMethodAnnotation(RequestMappingAssist.class);
 			boolean jsonBody = request instanceof BodyReaderHttpServletRequestWrapper;
@@ -59,9 +61,23 @@ public class ValidateInterceptor implements HandlerInterceptor {
 			}
 			String uri = (String) request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
 			if(uri==null)return true;
-			Map<String,ControlField> rules = cv.getParamFields(uri);
-			if(rules!=null){
-				if(ra!=null&&ra.generateValidator()&&!rules.isEmpty()){
+			Map params = parserRequest(jsonBody, request);
+			if(params==null)params = new HashMap();
+			Map<MappingFieldType, Map<String, ControlField>> allRules = new HashMap<>();
+			allRules.put(MappingFieldType.param, cv.getParamFields(uri));
+			allRules.put(MappingFieldType.queryParam, cv.getQueryParamFields(uri));
+			allRules.put(MappingFieldType.header, cv.getHeaderFields(uri));
+			allRules.put(MappingFieldType.body, cv.getBodyFields(uri));
+			allRules.put(MappingFieldType.path, cv.getPathVariableFields(uri));
+			allRules.put(MappingFieldType.cookie, cv.getCookieFields(uri));
+			Map<String,ControlField> allFields = new LinkedHashMap<>();
+			boolean hasGenerate = false;
+			for(Entry<MappingFieldType, Map<String, ControlField>> rulesEntry : allRules.entrySet()){
+				Map<String, ControlField> rules = rulesEntry.getValue();
+				if(rules==null)continue;
+				allFields.putAll(rules);
+				if(!hasGenerate && ra!=null && ra.generateValidator() && !rules.isEmpty()){
+					hasGenerate = true;
 					StringBuffer sb = new StringBuffer("sir_validate.addRule(");
 					Collection<ControlField> cc = rules.values();
 					List list = new ArrayList();
@@ -80,14 +96,16 @@ public class ValidateInterceptor implements HandlerInterceptor {
 					System.out.println(sb.toString());
 					System.out.println("######################################");
 				}
-				Set<Entry<String,ControlField>> set = rules.entrySet();
-				for(Entry<String,ControlField> entry:set){
+			}
+			if(!allFields.isEmpty()){
+				for(Entry<String,ControlField> entry : allFields.entrySet()){
 					String key = entry.getKey();
 					ControlField cf = entry.getValue();
-					Map params = parserRequest(jsonBody, request);
-					if(params==null)params = new HashMap();
 					String error = ValidateParser.validate(cf.getFieldExplain(),params.get(cf.getFieldName()),cf.getRules());
-					if(error!=null)errors.put(key,error);
+					if(error!=null) {
+						if(tempError==null)tempError = error;
+						errors.put(key,error);
+					}
 				}
 			}
 			if(!errors.isEmpty()) {
@@ -121,18 +139,14 @@ public class ValidateInterceptor implements HandlerInterceptor {
     private static Map parserRequest(boolean jsonType, HttpServletRequest request) throws FileUploadException, UnsupportedEncodingException {
 		Map params = new HashMap();
 		if (jsonType) {
-//			request.getInputStream();
-			
-//			if(request.getClass().isAssignableFrom(BodyReaderHttpServletRequestWrapper.class)) {
-				BodyReaderHttpServletRequestWrapper rw = (BodyReaderHttpServletRequestWrapper) request;
-				Map map = JsonProcessUtil.jsonToBean(rw.getBody(),HashMap.class);
-				if(map!=null) {
-					params.putAll(request.getParameterMap());
-					params.putAll(map);
-				}else {
-					params = request.getParameterMap();
-				}
-//			}
+			BodyReaderHttpServletRequestWrapper rw = (BodyReaderHttpServletRequestWrapper) request;
+			Map map = JsonProcessUtil.jsonToBean(rw.getBody(),HashMap.class);
+			if(map!=null) {
+				params.putAll(request.getParameterMap());
+				params.putAll(map);
+			}else {
+				params = request.getParameterMap();
+			}
 		}else {
 			boolean isMultipart = ServletFileUpload.isMultipartContent(request);
 			if (isMultipart) {
@@ -173,6 +187,6 @@ public class ValidateInterceptor implements HandlerInterceptor {
 			}
 		}
 		return params;
-	}
+    }
 
 }

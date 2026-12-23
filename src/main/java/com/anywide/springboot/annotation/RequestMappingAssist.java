@@ -18,7 +18,5 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 public @interface RequestMappingAssist {
 	String input() default "";
-//	boolean hasJsonBody() default false;
-//	ViewType viewType() default ViewType.jsonView;
 	boolean generateValidator() default false;
 }
